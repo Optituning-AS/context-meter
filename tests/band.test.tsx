@@ -124,12 +124,14 @@ test('the chevron opens and closes the second line, and the choice is kept', asy
   const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
   expect((await ui.find({ type: 'Text', text: /% used/ }))?.text).toBe('53% used')
   expect(await ui.find({ type: 'Text', text: 'Local' })).toBe(undefined)
+  expect((await ui.find({ key: 'toggle:session-a' }))?.props.label).toBe('Show details')
 
   // Open: the second line shows, and the choice is kept for the next session.
   await ui.press({ key: 'toggle:session-a' })
   expect((await ui.find({ type: 'Text', text: 'Local' }))?.text).toBe('Local')
   expect((await ui.find({ type: 'Text', text: 'plain' }))?.text).toBe('plain')
   expect(kept.isExpanded).toBe(true)
+  expect((await ui.find({ key: 'toggle:session-a' }))?.props.label).toBe('Hide details')
 
   // Closed again.
   await ui.press({ key: 'toggle:session-a' })

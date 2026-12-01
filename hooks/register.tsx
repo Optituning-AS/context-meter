@@ -23,12 +23,12 @@ const extraFolders = atom({ plugin: 'context-meter', key: 'extraFolders' } as co
 // quietly in a dark grey theme; the rest are grey. Greys are neutral and
 // translucent so they read on a light or a dark theme.
 const NAMED_COLORS: Record<string, string> = {
-  Messages: '#6b8eb3', // muted system blue
-  'MCP tools': '#b69063', // muted system orange
-  'System tools': '#5ea174', // muted system green
-  'System prompt': '#b1a268', // muted system yellow
+  Messages: '#5094e2', // soft system blue
+  'MCP tools': '#eb9e47', // soft system orange
+  'System tools': '#47c270', // soft system green
+  'System prompt': '#e4c444', // soft system yellow
 }
-const PLAIN_COLOR = '#6b8eb3'
+const PLAIN_COLOR = '#5094e2'
 const USED_GREY = 'rgba(128,128,128,0.75)'
 const BUFFER_GREY = 'rgba(128,128,128,0.45)'
 const FREE_GREY = 'rgba(128,128,128,0.2)'
@@ -106,12 +106,13 @@ const svgBar = (bars: Bar[]): string => {
 // (room for every category to get one).
 const TEXT_BAR_GLYPH = '\u2501'
 const TEXT_BAR_MIN = 20
-// The toggle: down to open the second line, up to close it. A Button holds only
-// text (no Svg, so no icon), and neither the system font nor SF Mono has a down
-// twin of the up chevron (U+2303), so the band uses macOS's disclosure
-// triangles: one font, one size, one centre.
+// The toggle: down to open the second line, up to close it. On the desktop a
+// Button holds only text, so a blank Button is laid over the Hugeicons chevron
+// and takes the click; the terminal draws disclosure triangles.
 const OPEN_GLYPH = '\u25be'
 const SHUT_GLYPH = '\u25b4'
+// Two figure spaces: about the chevron's width, drawn as nothing.
+const TOGGLE_ROOM = '\u2007\u2007'
 
 // A terminal has no see-through colours, so the greys are solid there.
 const TEXT_COLORS: Record<string, string> = {
@@ -211,12 +212,12 @@ const ICON_SIZE = 13
 // Neutral grey, close to the dim text in a dark theme and readable in a light one.
 const ICON_GREY = '#9a9a9a'
 // Uncommitted changes: a small dot in the bar's muted orange.
-const DIRTY_COLOR = '#b69063'
+const DIRTY_COLOR = '#eb9e47'
 const DIRTY_GLYPH = '\u25cf'
 // How many repos fit on the desktop line before the rest fold into "+N".
 const MAX_CHIPS = 4
 // A running server's icon: the bar's muted green, as a quiet "live" light.
-const SERVER_COLOR = '#5ea174'
+const SERVER_COLOR = '#47c270'
 const MAX_SERVERS = 3
 
 const ENV_ICONS = { local: 'local', remote: 'remote', cloud: 'cloud' } as const
@@ -476,6 +477,7 @@ export const register: Register = on => {
     // The second line, while the band is open and there is something to show.
     const where = open ? await read($, place) : null
     const chevron = open ? SHUT_GLYPH : OPEN_GLYPH
+    const toggleLabel = open ? 'Hide details' : 'Show details'
 
     // Desktop: a thin rounded SVG bar. Other surfaces have no Svg element.
     if (e.surface === 'desktop') {
@@ -505,8 +507,16 @@ export const register: Register = on => {
             </Text>
           </Box>
 
-          <Box flexShrink={0}>
-            <Button key={toggleKey} plain dimColor label={chevron} onPress={noop} />
+          {/* The icon sizes the toggle; the Button floats over it in a layer of
+              its own, drawn after the icon so it is on top and takes every click
+              (the desktop draws floating layers over what is in the row). */}
+          <Box key="toggle" flexShrink={0} position="relative" alignItems="center" justifyContent="center">
+            <Svg source={icon(open ? 'shut' : 'open', ICON_GREY)} alt={toggleLabel} width={ICON_SIZE} height={ICON_SIZE} />
+            <Box position="absolute" top={0} left={0} right={0} bottom={0} alignItems="center" justifyContent="center">
+              <Button key={toggleKey} plain dimColor label={toggleLabel} onPress={noop}>
+                {TOGGLE_ROOM}
+              </Button>
+            </Box>
           </Box>
         </Box>
       )

@@ -8,7 +8,7 @@ It shows three things on one line:
 - A bar with one pill per category (messages, MCP tools, system tools, system prompt and so on). The last pill is the auto-compact buffer.
 - Used tokens out of the window size, for example `211.3k / 400k`.
 
-Click the chevron (`⌄`) at the right end to open a second line, and again (`⌃`) to close it. The band remembers which way you left it for your next session. The second line shows where the session runs and what it works in:
+Click the chevron at the right end to open a second line, and again to close it. The band remembers which way you left it for your next session. The second line shows where the session runs and what it works in:
 
 - The environment: Local, Cloud, or the machine's name over SSH.
 - Each repository with its branch. A worktree shows its own branch with a fork icon, and a detached checkout shows its commit. An orange dot means uncommitted changes.

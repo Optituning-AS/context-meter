@@ -21,6 +21,8 @@ ICONS = {
     'worktree': 'GitForkIcon',
     'detached': 'GitCommitIcon',
     'server': 'BrowserIcon',
+    'open': 'ArrowDown01Icon',
+    'shut': 'ArrowUp01Icon',
 }
 
 
