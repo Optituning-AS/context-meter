@@ -1,7 +1,7 @@
 {
   "name": "context-meter",
-  "version": "0.5.0",
-  "description": "A band above the prompt with context window usage: percent, a segmented bar, and used / max tokens.",
+  "version": "0.8.0",
+  "description": "A band above the prompt with live context window usage, plus the environment, repos and branches the session works in.",
   "types": "./types/index.d.ts",
   "license": "MIT"
 }
