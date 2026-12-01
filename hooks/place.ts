@@ -98,15 +98,21 @@ const NOT_SERVERS = new Set(['claude', 'adb'])
 // Runtimes whose script names the server better than they do (`node .bin/vite` is vite).
 const RUNTIMES = new Set(['node', 'bun', 'deno', 'python', 'python3', 'ruby', 'php'])
 
-// A short name for a server from its command line: `next-server (v16)` -> next,
-// `node /x/node_modules/.bin/expo start` -> expo, `vite` -> vite.
-export const serverName = (command: string): string => {
-  const words = command.trim().split(/\s+/)
-  const first = base(words[0] ?? '')
-  const script = RUNTIMES.has(first) ? words.slice(1).find(word => !word.startsWith('-')) : undefined
-  const name = base(script ?? first).replace(/\.(c|m)?(j|t)s$|\.py$/, '')
+// A short name for a server from its program (`ps -o comm`, a path that may hold
+// spaces) and its arguments (`ps -o args`): `next-server (v16)` -> next,
+// `node /x/node_modules/.bin/expo start` -> expo, a .app's binary -> its own name.
+export const serverName = (program: string, args: string): string => {
+  const exe = base(program.trim()).replace(/\s*\(.*\)$/, '')
 
-  return name === 'next-server' ? 'next' : name
+  if (!RUNTIMES.has(exe)) {
+    return exe === 'next-server' ? 'next' : exe
+  }
+
+  // The arguments after the program itself: the first that isn't a flag is the script.
+  const rest = args.startsWith(program) ? args.slice(program.length) : args.replace(/^\S+/, '')
+  const script = rest.trim().split(/\s+/).find(word => word !== '' && !word.startsWith('-'))
+
+  return script === undefined ? exe : base(script).replace(/\.(c|m)?(j|t)s$|\.py$/, '')
 }
 
 // The ports in an lsof address list: `*:3000`, `127.0.0.1:3000`, `[::1]:3000`.
@@ -148,11 +154,24 @@ async function readServers($: EngineInterface, folders: readonly string[]): Prom
 
   const pids = [...ports.keys()].join(',')
   const cwds = await run($, ['lsof', '-a', '-d', 'cwd', '-p', pids, '-Fpn'])
-  const commands = await run($, ['ps', '-o', 'pid=,command=', '-p', pids])
+  const programs = await run($, ['ps', '-o', 'pid=,comm=', '-p', pids])
+  const commands = await run($, ['ps', '-o', 'pid=,args=', '-p', pids])
 
-  if (cwds === null || commands === null) {
+  if (cwds === null || programs === null || commands === null) {
     return []
   }
+
+  // `ps` prints the pid, then the rest of the line is the field, spaces and all.
+  const byPid = (text: string): Map<string, string> =>
+    new Map(
+      text
+        .split('\n')
+        .map(line => /^\s*(\d+)\s(.*)$/.exec(line))
+        .filter((match): match is RegExpExecArray => match !== null)
+        .map(match => [match[1] ?? '', (match[2] ?? '').trim()]),
+    )
+  const programOf = byPid(programs)
+  const argsOf = byPid(commands)
 
   const cwdOf = new Map<string, string>()
   pid = ''
@@ -165,21 +184,20 @@ async function readServers($: EngineInterface, folders: readonly string[]): Prom
   }
 
   const servers: Server[] = []
-  for (const line of commands.split('\n')) {
-    const match = /^\s*(\d+)\s+(.*)$/.exec(line)
-    const cwd = match === null ? undefined : cwdOf.get(match[1] ?? '')
+  for (const [id, program] of programOf) {
+    const cwd = cwdOf.get(id)
 
-    if (match === null || cwd === undefined || !folders.some(folder => inside(cwd, folder))) {
+    if (cwd === undefined || !folders.some(folder => inside(cwd, folder))) {
       continue
     }
 
-    const name = serverName(match[2] ?? '')
+    const name = serverName(program, argsOf.get(id) ?? program)
 
     if (NOT_SERVERS.has(name)) {
       continue
     }
 
-    servers.push({ name, ports: [...(ports.get(match[1] ?? '') ?? [])].sort((a, b) => a - b), folder: base(cwd) })
+    servers.push({ name, ports: [...(ports.get(id) ?? [])].sort((a, b) => a - b), folder: base(cwd) })
   }
 
   return servers.sort((a, b) => (a.ports[0] ?? 0) - (b.ports[0] ?? 0))

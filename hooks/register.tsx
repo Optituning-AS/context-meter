@@ -106,9 +106,12 @@ const svgBar = (bars: Bar[]): string => {
 // (room for every category to get one).
 const TEXT_BAR_GLYPH = '\u2501'
 const TEXT_BAR_MIN = 20
-// The chevron: down to open the second line, up to close it.
-const OPEN_GLYPH = '\u2304'
-const SHUT_GLYPH = '\u2303'
+// The toggle: down to open the second line, up to close it. A Button holds only
+// text (no Svg, so no icon), and neither the system font nor SF Mono has a down
+// twin of the up chevron (U+2303), so the band uses macOS's disclosure
+// triangles: one font, one size, one centre.
+const OPEN_GLYPH = '\u25be'
+const SHUT_GLYPH = '\u25b4'
 
 // A terminal has no see-through colours, so the greys are solid there.
 const TEXT_COLORS: Record<string, string> = {
@@ -355,11 +358,16 @@ export const register: Register = on => {
     await refresh($)
     await refreshPlace($)
 
+    // Never fatal: without the beat, the line still updates after tools and turns.
     if (!isPolling) {
-      isPolling = true
-      $.clock.every(SERVER_POLL_MS, () => {
-        void refreshPlace($)
-      })
+      try {
+        $.clock.every(SERVER_POLL_MS, () => {
+          void refreshPlace($)
+        })
+        isPolling = true
+      } catch {
+        isPolling = false
+      }
     }
 
     // Last, and never fatal: the band must not depend on the command.

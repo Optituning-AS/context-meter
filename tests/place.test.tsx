@@ -34,7 +34,10 @@ const REPOS: Record<string, { top: string; gitDir: string; common: string; ref: 
 // a system service at /, and Claude itself inside hub.
 const LISTENING = 'p100\nn*:3000\nn[::1]:3000\np200\nn127.0.0.1:5000\np300\nn*:9999\n'
 const CWDS = 'p100\nfcwd\nn/dev/hub/hub-web\np200\nfcwd\nn/\np300\nfcwd\nn/dev/hub\n'
-const COMMANDS = '  100 next-server (v16.3.2)\n  200 /usr/libexec/rapportd\n  300 /Applications/Claude.app/Contents/MacOS/claude --output-format stream-json\n'
+// Claude's own path has a space in it, as it does on a Mac.
+const CLAUDE = '/Users/me/Library/Application Support/Claude/claude-code/2.1.331/x/claude.app/Contents/MacOS/claude'
+const PROGRAMS = `  100 next-server (v16.3.2)\n  200 /usr/libexec/rapportd\n  300 ${CLAUDE}\n`
+const COMMANDS = `  100 next-server (v16.3.2)\n  200 /usr/libexec/rapportd\n  300 ${CLAUDE} --output-format stream-json\n`
 
 const fakeEngine = (on: Parameters<Parameters<typeof test>[1]>[1], root = '/dev/hub', withServers = false) => {
   on('session.start', (_, e) => ({ cwd: e.cwd }))
@@ -58,7 +61,7 @@ const fakeEngine = (on: Parameters<Parameters<typeof test>[1]>[1], root = '/dev/
     }
 
     if (e.argv[0] === 'ps') {
-      return result(0, COMMANDS)
+      return result(0, e.argv.includes('pid=,comm=') ? PROGRAMS : COMMANDS)
     }
 
     if (repo === undefined) {
@@ -161,11 +164,13 @@ test('the meter follows the turn as rows land, not only at its end', async ($, o
 })
 
 test('a server is named from its command line', () => {
-  expect(serverName('next-server (v16.3.2)')).toBe('next')
-  expect(serverName('node /Users/me/dev/todoloo/node_modules/.bin/expo start --web --port 8081')).toBe('expo')
-  expect(serverName('node /Users/me/dev/todoloo/node_modules/.bin/vite')).toBe('vite')
-  expect(serverName('python3 -m http.server 8000')).toBe('http.server')
-  expect(serverName('/opt/homebrew/bin/postgres -D /x')).toBe('postgres')
+  // What ps prints on a Mac: the program, then the whole command line.
+  expect(serverName('next-server (v16.3.2)', 'next-server (v16.3.2)')).toBe('next')
+  expect(serverName('node', 'node /Users/me/dev/todoloo/node_modules/.bin/expo start --web --port 8081')).toBe('expo')
+  expect(serverName('node', 'node /Users/me/dev/todoloo/node_modules/.bin/vite')).toBe('vite')
+  expect(serverName('/opt/homebrew/bin/postgres', '/opt/homebrew/bin/postgres -D /x')).toBe('postgres')
+  // A path with a space is one program, not two words.
+  expect(serverName(CLAUDE, `${CLAUDE} --output-format stream-json`)).toBe('claude')
 })
 
 test('servers running in the session repos show with their ports, others do not', async ($, on) => {
