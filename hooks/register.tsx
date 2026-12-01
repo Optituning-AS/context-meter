@@ -1,23 +1,34 @@
 import { atom, read, update } from 'claude-code'
-import type { EngineInterface, Register, SessionContextUsage } from 'claude-code'
+import type { EngineInterface, Register, SessionContextUsage, Timer } from 'claude-code'
 
-import type { Reading, Segment } from '../types'
+import type { Chip, Place, Reading, Segment } from '../types'
+import { icon, type IconName } from './icons'
+import { parseExtraFolders, readPlace } from './place'
 
 const reading = atom({ plugin: 'context-meter', key: 'reading' } as const, null, {
   shape: 'reading-3',
 })
 // True once the person closed the band in this session.
 const isHidden = atom({ plugin: 'context-meter', key: 'isHidden' } as const, false)
+// True while the band shows its second line. Starts as the person last left it.
+const isExpanded = atom({ plugin: 'context-meter', key: 'isExpanded' } as const, false)
+// Where that choice is kept across sessions.
+const EXPANDED_KEY = 'isExpanded'
+// Where the session runs and the repos it works in: the band's second line.
+const place = atom({ plugin: 'context-meter', key: 'place' } as const, null, { shape: 'place-2' })
+// Extra folders from the system prompt's environment block.
+const extraFolders = atom({ plugin: 'context-meter', key: 'extraFolders' } as const, [] as string[])
 
-// The Context panel's four coloured rows keep their colours; the rest are grey.
-// Greys are translucent so they read on a light or a dark theme.
+// The Context panel's four coloured rows keep macOS's system hues, muted to sit
+// quietly in a dark grey theme; the rest are grey. Greys are neutral and
+// translucent so they read on a light or a dark theme.
 const NAMED_COLORS: Record<string, string> = {
-  Messages: '#5b8def',
-  'MCP tools': '#d97a3e',
-  'System tools': '#4fa88b',
-  'System prompt': '#d4a72c',
+  Messages: '#5094e2', // soft system blue
+  'MCP tools': '#eb9e47', // soft system orange
+  'System tools': '#47c270', // soft system green
+  'System prompt': '#e4c444', // soft system yellow
 }
-const PLAIN_COLOR = '#5b8def'
+const PLAIN_COLOR = '#5094e2'
 const USED_GREY = 'rgba(128,128,128,0.75)'
 const BUFFER_GREY = 'rgba(128,128,128,0.45)'
 const FREE_GREY = 'rgba(128,128,128,0.2)'
@@ -95,7 +106,13 @@ const svgBar = (bars: Bar[]): string => {
 // (room for every category to get one).
 const TEXT_BAR_GLYPH = '\u2501'
 const TEXT_BAR_MIN = 20
-const CLOSE_GLYPH = '\u00d7'
+// The toggle: down to open the second line, up to close it. On the desktop a
+// Button holds only text, so a blank Button is laid over the Hugeicons chevron
+// and takes the click; the terminal draws disclosure triangles.
+const OPEN_GLYPH = '\u25be'
+const SHUT_GLYPH = '\u25b4'
+// Two figure spaces: about the chevron's width, drawn as nothing.
+const TOGGLE_ROOM = '\u2007\u2007'
 
 // A terminal has no see-through colours, so the greys are solid there.
 const TEXT_COLORS: Record<string, string> = {
@@ -190,21 +207,130 @@ const refresh = async ($: EngineInterface): Promise<void> => {
   }
 }
 
+// The second line: where the session runs, and each repo with its branch.
+const ICON_SIZE = 13
+// Neutral grey, close to the dim text in a dark theme and readable in a light one.
+const ICON_GREY = '#9a9a9a'
+// Uncommitted changes: a small dot in the bar's muted orange.
+const DIRTY_COLOR = '#eb9e47'
+const DIRTY_GLYPH = '\u25cf'
+// How many repos fit on the desktop line before the rest fold into "+N".
+const MAX_CHIPS = 4
+// A running server's icon: the bar's muted green, as a quiet "live" light.
+const SERVER_COLOR = '#47c270'
+const MAX_SERVERS = 3
+
+const ENV_ICONS = { local: 'local', remote: 'remote', cloud: 'cloud' } as const
+const envLabel = (where: Place): string =>
+  where.env === 'cloud' ? 'Cloud' : where.env === 'remote' ? (where.host ?? 'Remote') : 'Local'
+const branchIcon = (chip: Chip): IconName => (chip.isDetached ? 'detached' : chip.isWorktree ? 'worktree' : 'branch')
+const branchAlt = (chip: Chip): string =>
+  chip.isDetached ? 'Detached at commit' : chip.isWorktree ? 'Worktree branch' : 'Branch'
+
+// The terminal's second line, in plain symbols, cut to the columns there are.
+const TEXT_ENV = { local: '\u2302', remote: '\u21c4', cloud: '\u2601' } as const
+const placeLine = (where: Place, columns: number): string => {
+  const parts = [
+    ...where.chips.map(chip => {
+      const mark = chip.isDetached ? '@' : chip.isWorktree ? '\u2442' : '\u2387'
+      const branch = chip.branch === null ? '' : ` ${mark} ${chip.branch}`
+
+      return `${chip.name}${branch}${chip.isDirty ? ` ${DIRTY_GLYPH}` : ''}`
+    }),
+    ...where.servers.map(server => `\u25b8 ${server.name} ${server.ports.map(port => `:${port}`).join(' ')}`),
+  ]
+  let line = `${TEXT_ENV[where.env]} ${envLabel(where)}`
+
+  for (const [index, part] of parts.entries()) {
+    const rest = parts.length - index - 1
+    const tail = rest > 0 ? `   +${rest}` : ''
+
+    if (line.length + 3 + part.length + tail.length > columns && index > 0) {
+      return `${line}   +${parts.length - index}`
+    }
+
+    line = `${line}   ${part}`
+  }
+
+  return line
+}
+
+// Live updates. Every row the conversation keeps (a reply, a tool result) asks
+// for a new reading; one waits this long so a burst of rows makes one reading.
+const METER_WAIT_MS = 250
+// After a tool that may switch a branch, or at the end of a turn, the repos are read again.
+const PLACE_WAIT_MS = 600
+// The line the environment block opens with.
+const ENV_LABEL = 'Primary working directory:'
+const PLACE_TOOLS = new Set(['Bash', 'EnterWorktree', 'ExitWorktree'])
+
+// Servers start and stop on their own, so the line is also read on a slow beat.
+const SERVER_POLL_MS = 10_000
+let isPolling = false
+
+let meterTimer: Timer | undefined
+let placeTimer: Timer | undefined
+
+const scheduleMeter = ($: EngineInterface): void => {
+  if (meterTimer !== undefined) {
+    return
+  }
+
+  meterTimer = $.clock.after(METER_WAIT_MS, () => {
+    meterTimer = undefined
+    void refresh($)
+  })
+}
+
+const refreshPlace = async ($: EngineInterface): Promise<void> => {
+  // Like the meter, a failed read keeps the old line.
+  try {
+    const next = await readPlace($, await read($, extraFolders))
+    const before = await read($, place)
+
+    // Only a change redraws the band.
+    if (JSON.stringify(before) === JSON.stringify(next)) {
+      return
+    }
+
+    await update($, place, () => next)
+  } catch {
+    return
+  }
+}
+
+const schedulePlace = ($: EngineInterface): void => {
+  if (placeTimer !== undefined) {
+    return
+  }
+
+  placeTimer = $.clock.after(PLACE_WAIT_MS, () => {
+    placeTimer = undefined
+    void refreshPlace($)
+  })
+}
+
 const COMMAND = 'context-meter'
-const CLOSE_KEY = 'close:'
+const TOGGLE_KEY = 'toggle:'
 
 // The Button needs a closure; the work is done by the `ui.press` hook.
 const noop = (): void => {}
 
 export const register: Register = on => {
-  // The close button's key names the session it was drawn for, so a press
-  // can only ever hide the band of that session.
+  // The chevron's key names the session it was drawn for, so a press only
+  // ever opens or closes the band of that session. The choice is kept for
+  // the next session too.
   on('ui.press', async ($, e, next) => {
-    const isOurs = e.plugin === $.plugin.name && e.element === CLOSE_KEY + (await $.session.id())
+    const isOurs = e.plugin === $.plugin.name && e.element === TOGGLE_KEY + (await $.session.id())
 
     if (isOurs) {
-      await update($, isHidden, () => true)
-      $.ui.toast(`Context meter hidden for this session. /${COMMAND} brings it back.`)
+      const open = await update($, isExpanded, value => !value)
+
+      try {
+        await $.store.set(EXPANDED_KEY, open)
+      } catch {
+        return next(e)
+      }
     }
 
     return next(e)
@@ -222,7 +348,28 @@ export const register: Register = on => {
 
     // Clears the line the status-line version of this mod pinned.
     $.ui.status(undefined)
+
+    try {
+      const kept = await $.store.get(EXPANDED_KEY)
+      await update($, isExpanded, () => kept === true)
+    } catch {
+      // Starts closed.
+    }
+
     await refresh($)
+    await refreshPlace($)
+
+    // Never fatal: without the beat, the line still updates after tools and turns.
+    if (!isPolling) {
+      try {
+        $.clock.every(SERVER_POLL_MS, () => {
+          void refreshPlace($)
+        })
+        isPolling = true
+      } catch {
+        isPolling = false
+      }
+    }
 
     // Last, and never fatal: the band must not depend on the command.
     try {
@@ -246,6 +393,78 @@ export const register: Register = on => {
     return next(e)
   })
 
+  // Mid-turn: each reply, tool result or prompt the main conversation keeps
+  // moves the meter, so the band follows the turn as it runs.
+  on('session.append', async ($, e, next) => {
+    const kept = await next(e)
+
+    // Never fatal: a missed reading is made at the next row or the turn's end.
+    try {
+      if (e.agentId === undefined) {
+        scheduleMeter($)
+      }
+    } catch {
+      return kept
+    }
+
+    return kept
+  })
+
+  // A tool that may switch a branch or a worktree reads the repos again.
+  on('tool.call', async ($, e, next) => {
+    const done = await next(e)
+
+    try {
+      if (PLACE_TOOLS.has(e.tool)) {
+        schedulePlace($)
+      }
+    } catch {
+      return done
+    }
+
+    return done
+  })
+
+  on('turn.complete', async ($, e, next) => {
+    const done = await next(e)
+
+    try {
+      schedulePlace($)
+    } catch {
+      return done
+    }
+
+    return done
+  })
+
+  // The system prompt lists the session's extra folders (added at start, by
+  // /add-dir, or by the app); a change reads the repos again.
+  on('prompt.compose', async ($, e, next) => {
+    const composed = await next(e)
+
+    try {
+      // Only a prompt that carries the environment block says what the folders
+      // are; a subagent's, a title's or a summary's may not, and must not clear them.
+      const hasEnv = composed.sections.some(section => section.text.includes(ENV_LABEL))
+
+      if (!hasEnv) {
+        return composed
+      }
+
+      const found = composed.sections.flatMap(section => parseExtraFolders(section.text))
+      const before = await read($, extraFolders)
+
+      if (found.join('\n') !== before.join('\n')) {
+        await update($, extraFolders, () => found)
+        schedulePlace($)
+      }
+    } catch {
+      return composed
+    }
+
+    return composed
+  })
+
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     const now = await read($, reading)
 
@@ -253,14 +472,19 @@ export const register: Register = on => {
       return next(e)
     }
 
-    const closeKey = CLOSE_KEY + (await $.session.id())
+    const toggleKey = TOGGLE_KEY + (await $.session.id())
+    const open = await read($, isExpanded)
+    // The second line, while the band is open and there is something to show.
+    const where = open ? await read($, place) : null
+    const chevron = open ? SHUT_GLYPH : OPEN_GLYPH
+    const toggleLabel = open ? 'Hide details' : 'Show details'
 
     // Desktop: a thin rounded SVG bar. Other surfaces have no Svg element.
     if (e.surface === 'desktop') {
-      const { Box, Button, Svg, Text } = $.ui.resolve(e)
+      const { Box, Button, Link, Svg, Text } = $.ui.resolve(e)
       const bars = toBars(now.segments)
 
-      return (
+      const meter = (
         <Box flexDirection="row" alignItems="center" gap="md" paddingX="xs" width="100%">
           <Box flexShrink={0}>
             <Text size="caption" weight="medium" tabular>
@@ -283,8 +507,77 @@ export const register: Register = on => {
             </Text>
           </Box>
 
-          <Box flexShrink={0}>
-            <Button key={closeKey} plain dimColor label={CLOSE_GLYPH} onPress={noop} />
+          {/* The icon sizes the toggle; the Button floats over it in a layer of
+              its own, drawn after the icon so it is on top and takes every click
+              (the desktop draws floating layers over what is in the row). */}
+          <Box key="toggle" flexShrink={0} position="relative" alignItems="center" justifyContent="center">
+            <Svg source={icon(open ? 'shut' : 'open', ICON_GREY)} alt={toggleLabel} width={ICON_SIZE} height={ICON_SIZE} />
+            <Box position="absolute" top={0} left={0} right={0} bottom={0} alignItems="center" justifyContent="center">
+              <Button key={toggleKey} plain dimColor label={toggleLabel} onPress={noop}>
+                {TOGGLE_ROOM}
+              </Button>
+            </Box>
+          </Box>
+        </Box>
+      )
+
+      if (where === null) {
+        return meter
+      }
+
+      const glyph = (name: IconName, alt: string, color = ICON_GREY) => (
+        <Svg source={icon(name, color)} alt={alt} width={ICON_SIZE} height={ICON_SIZE} />
+      )
+      const shown = where.chips.slice(0, MAX_CHIPS)
+      const more = where.chips.length - shown.length
+
+      return (
+        <Box flexDirection="column" gap="xs" width="100%">
+          {meter}
+          <Box flexDirection="row" alignItems="center" gap="lg" paddingX="xs" width="100%">
+            <Box flexDirection="row" alignItems="center" gap="xs" flexShrink={0}>
+              {glyph(ENV_ICONS[where.env], 'Environment')}
+              <Text size="caption" dimColor>
+                {envLabel(where)}
+              </Text>
+            </Box>
+            {shown.map(chip => (
+              <Box flexDirection="row" alignItems="center" gap="xs" flexShrink={1} minWidth={0}>
+                {glyph(chip.kind === 'repo' ? 'repo' : 'folder', chip.kind === 'repo' ? 'Repository' : 'Folder')}
+                <Text size="caption" wrap="truncate">
+                  {chip.name}
+                </Text>
+                {chip.branch === null ? null : glyph(branchIcon(chip), branchAlt(chip))}
+                {chip.branch === null ? null : (
+                  <Text size="caption" dimColor tabular={chip.isDetached} wrap="truncate">
+                    {chip.branch}
+                  </Text>
+                )}
+                {chip.isDirty ? (
+                  <Text size="caption" color={DIRTY_COLOR}>
+                    {DIRTY_GLYPH}
+                  </Text>
+                ) : null}
+              </Box>
+            ))}
+            {more > 0 ? (
+              <Text size="caption" dimColor>
+                +{more}
+              </Text>
+            ) : null}
+            {/* Servers sit at the right end; each port opens in the browser. */}
+            {where.servers.length > 0 ? <Box flexGrow={1} /> : null}
+            {where.servers.slice(0, MAX_SERVERS).map(server => (
+              <Box flexDirection="row" alignItems="center" gap="xs" flexShrink={0}>
+                {glyph('server', `${server.name} is running`, SERVER_COLOR)}
+                <Text size="caption" dimColor>
+                  {server.name}
+                </Text>
+                {server.ports.map(port => (
+                  <Link href={`http://localhost:${port}`} label={`:${port}`} />
+                ))}
+              </Box>
+            ))}
           </Box>
         </Box>
       )
@@ -299,7 +592,7 @@ export const register: Register = on => {
     const room = e.props.bodyColumns - left.length - right.length - 4
     const runs = toRuns(toBars(now.segments), Math.max(TEXT_BAR_MIN, room))
 
-    return (
+    const meterRow = (
       <Box flexDirection="row" gap={1}>
         <Text>{left}</Text>
         <Text>
@@ -308,7 +601,20 @@ export const register: Register = on => {
           ))}
         </Text>
         <Text dimColor>{right}</Text>
-        <Button key={closeKey} plain dimColor label={CLOSE_GLYPH} onPress={noop} />
+        <Button key={toggleKey} plain dimColor label={chevron} onPress={noop} />
+      </Box>
+    )
+
+    if (where === null) {
+      return meterRow
+    }
+
+    return (
+      <Box flexDirection="column">
+        {meterRow}
+        <Text dimColor wrap="truncate">
+          {placeLine(where, e.props.bodyColumns)}
+        </Text>
       </Box>
     )
   })
