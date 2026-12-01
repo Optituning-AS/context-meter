@@ -43,6 +43,31 @@ Run `/context-meter` to hide the band in that session, and again to bring it bac
 
 ## Updating
 
+### Automatic updates (recommended)
+
+Auto-update is off by default for this marketplace. Turn it on once and new versions arrive by themselves.
+
+In a Claude Code terminal session: run `/plugin`, open the Marketplaces tab, pick `context-meter`, and turn on auto-update.
+
+Or add `"autoUpdate": true` to the marketplace in `~/.claude/settings.json` (this works for the desktop app too):
+
+```json
+{
+  "extraKnownMarketplaces": {
+    "context-meter": {
+      "source": { "source": "github", "repo": "Optituning-AS/context-meter" },
+      "autoUpdate": true
+    }
+  }
+}
+```
+
+Merge this into the file's existing `extraKnownMarketplaces` block if it has one.
+
+Claude Code checks for updates a few minutes after your first message in a session. When it says the plugin was updated, run `/reload-plugins`, or the new version loads the next time you open Claude Code.
+
+### Updating by hand
+
 From a shell:
 
 ```
