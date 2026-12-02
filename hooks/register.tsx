@@ -3,7 +3,7 @@ import type { EngineInterface, Register, SessionContextUsage, Timer } from 'clau
 
 import type { Chip, Place, Reading, Segment } from '../types'
 import { icon, type IconName } from './icons'
-import { parseExtraFolders, readPlace } from './place'
+import { foldersInPrompt, foldersInRow, readPlace, readRecordedFolders } from './place'
 
 const reading = atom({ plugin: 'context-meter', key: 'reading' } as const, null, {
   shape: 'reading-3',
@@ -16,7 +16,7 @@ const isExpanded = atom({ plugin: 'context-meter', key: 'isExpanded' } as const,
 const EXPANDED_KEY = 'isExpanded'
 // Where the session runs and the repos it works in: the band's second line.
 const place = atom({ plugin: 'context-meter', key: 'place' } as const, null, { shape: 'place-2' })
-// Extra folders from the system prompt's environment block.
+// Extra folders the engine's environment block names.
 const extraFolders = atom({ plugin: 'context-meter', key: 'extraFolders' } as const, [] as string[])
 
 // The Context panel's four coloured rows keep macOS's system hues, muted to sit
@@ -214,8 +214,9 @@ const ICON_GREY = '#9a9a9a'
 // Uncommitted changes: a small dot in the bar's muted orange.
 const DIRTY_COLOR = '#eb9e47'
 const DIRTY_GLYPH = '\u25cf'
-// How many repos fit on the desktop line before the rest fold into "+N".
-const MAX_CHIPS = 4
+// How many repos the desktop shows before the rest fold into "+N". They wrap
+// onto another line when the band is too narrow for them, so none is cut short.
+const MAX_CHIPS = 6
 // A running server's icon: the bar's muted green, as a quiet "live" light.
 const SERVER_COLOR = '#47c270'
 const MAX_SERVERS = 3
@@ -260,8 +261,6 @@ const placeLine = (where: Place, columns: number): string => {
 const METER_WAIT_MS = 250
 // After a tool that may switch a branch, or at the end of a turn, the repos are read again.
 const PLACE_WAIT_MS = 600
-// The line the environment block opens with.
-const ENV_LABEL = 'Primary working directory:'
 const PLACE_TOOLS = new Set(['Bash', 'EnterWorktree', 'ExitWorktree'])
 
 // Servers start and stop on their own, so the line is also read on a slow beat.
@@ -310,6 +309,42 @@ const schedulePlace = ($: EngineInterface): void => {
   })
 }
 
+// True once this process learned the session's extra folders, from a row or the transcript.
+let knowsFolders = false
+// True once the transcript was asked a second time, at the end of the first turn.
+let hasAskedAgain = false
+
+// Keeps the extra folders; a change reads the repos again.
+const keepFolders = async ($: EngineInterface, found: readonly string[]): Promise<void> => {
+  knowsFolders = true
+  const before = await read($, extraFolders)
+
+  if (found.join('\n') !== before.join('\n')) {
+    await update($, extraFolders, () => [...found])
+    schedulePlace($)
+  }
+}
+
+// Takes the extra folders from the transcript, when it holds them.
+const loadFolders = async ($: EngineInterface): Promise<void> => {
+  // Never fatal: without them the band shows the session's own folder.
+  try {
+    const found = await readRecordedFolders($)
+
+    if (found !== null) {
+      await keepFolders($, found)
+    }
+  } catch {
+    return
+  }
+}
+
+// The text of a row's blocks, joined.
+const textOf = (content: readonly unknown[]): string =>
+  content
+    .map(block => (typeof block === 'object' && block !== null && 'text' in block && typeof block.text === 'string' ? block.text : ''))
+    .join('\n')
+
 const COMMAND = 'context-meter'
 const TOGGLE_KEY = 'toggle:'
 
@@ -357,6 +392,11 @@ export const register: Register = on => {
     }
 
     await refresh($)
+    // A session that was resumed, or was open when the mod loaded, has its
+    // folders in the transcript already.
+    knowsFolders = false
+    hasAskedAgain = false
+    await loadFolders($)
     await refreshPlace($)
 
     // Never fatal: without the beat, the line still updates after tools and turns.
@@ -407,6 +447,25 @@ export const register: Register = on => {
       return kept
     }
 
+    // The engine tells the model about the session's folders in a row of its
+    // own, at the first prompt and again when they change.
+    try {
+      if (e.agentId === undefined && e.message.type === 'attachment') {
+        const news = foldersInRow(textOf(e.message.content))
+
+        if (news.kind === 'set') {
+          await keepFolders($, news.folders)
+        } else if (news.kind === 'changed') {
+          // The stored row holds the whole list; a moment lets it reach the file.
+          $.clock.after(PLACE_WAIT_MS, () => {
+            void loadFolders($)
+          })
+        }
+      }
+    } catch {
+      return kept
+    }
+
     return kept
   })
 
@@ -429,6 +488,13 @@ export const register: Register = on => {
     const done = await next(e)
 
     try {
+      // If no row said what the folders are, the transcript is asked once more
+      // now that the first turn has written to it.
+      if (!knowsFolders && !hasAskedAgain) {
+        hasAskedAgain = true
+        await loadFolders($)
+      }
+
       schedulePlace($)
     } catch {
       return done
@@ -437,25 +503,22 @@ export const register: Register = on => {
     return done
   })
 
-  // The system prompt lists the session's extra folders (added at start, by
-  // /add-dir, or by the app); a change reads the repos again.
+  // A system prompt may carry the environment block too: a compaction's does.
+  // It is not always the main conversation's (a subagent's has its own), so it
+  // only fills in folders nothing else has told us yet, and never clears them.
   on('prompt.compose', async ($, e, next) => {
     const composed = await next(e)
 
     try {
-      // Only a prompt that carries the environment block says what the folders
-      // are; a subagent's, a title's or a summary's may not, and must not clear them.
-      const hasEnv = composed.sections.some(section => section.text.includes(ENV_LABEL))
-
-      if (!hasEnv) {
+      if (knowsFolders) {
         return composed
       }
 
-      const found = composed.sections.flatMap(section => parseExtraFolders(section.text))
-      const before = await read($, extraFolders)
+      const news = composed.sections.map(section => foldersInPrompt(section.text)).find(found => found.kind === 'set')
 
-      if (found.join('\n') !== before.join('\n')) {
-        await update($, extraFolders, () => found)
+      if (news?.kind === 'set' && news.folders.length > 0 && (await read($, extraFolders)).length === 0) {
+        // Not `keepFolders`: a row or the transcript may still say otherwise.
+        await update($, extraFolders, () => [...news.folders])
         schedulePlace($)
       }
     } catch {
@@ -534,7 +597,9 @@ export const register: Register = on => {
       return (
         <Box flexDirection="column" gap="xs" width="100%">
           {meter}
-          <Box flexDirection="row" alignItems="center" gap="lg" paddingX="xs" width="100%">
+          {/* What does not fit moves to a line below, whole. A repo is only cut
+              short when it alone is wider than the band. */}
+          <Box flexDirection="row" flexWrap="wrap" alignItems="center" columnGap="lg" rowGap="xs" paddingX="xs" width="100%">
             <Box flexDirection="row" alignItems="center" gap="xs" flexShrink={0}>
               {glyph(ENV_ICONS[where.env], 'Environment')}
               <Text size="caption" dimColor>
@@ -565,19 +630,25 @@ export const register: Register = on => {
                 +{more}
               </Text>
             ) : null}
-            {/* Servers sit at the right end; each port opens in the browser. */}
+            {/* Servers sit at the right end while they fit beside the repos, and
+                move together to a line of their own when they do not. Each port
+                opens in the browser. */}
             {where.servers.length > 0 ? <Box flexGrow={1} /> : null}
-            {where.servers.slice(0, MAX_SERVERS).map(server => (
-              <Box flexDirection="row" alignItems="center" gap="xs" flexShrink={0}>
-                {glyph('server', `${server.name} is running`, SERVER_COLOR)}
-                <Text size="caption" dimColor>
-                  {server.name}
-                </Text>
-                {server.ports.map(port => (
-                  <Link href={`http://localhost:${port}`} label={`:${port}`} />
+            {where.servers.length > 0 ? (
+              <Box flexDirection="row" flexWrap="wrap" alignItems="center" columnGap="lg" rowGap="xs" flexShrink={1} minWidth={0}>
+                {where.servers.slice(0, MAX_SERVERS).map(server => (
+                  <Box flexDirection="row" alignItems="center" gap="xs" flexShrink={0}>
+                    {glyph('server', `${server.name} is running`, SERVER_COLOR)}
+                    <Text size="caption" dimColor>
+                      {server.name}
+                    </Text>
+                    {server.ports.map(port => (
+                      <Link href={`http://localhost:${port}`} label={`:${port}`} />
+                    ))}
+                  </Box>
                 ))}
               </Box>
-            ))}
+            ) : null}
           </Box>
         </Box>
       )

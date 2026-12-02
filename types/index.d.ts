@@ -45,7 +45,7 @@ declare module 'claude-code' {
       // The second line is showing.
       isExpanded: boolean
       place: Shaped<Place | null>
-      // Extra folders read from the system prompt, kept across reloads.
+      // Extra folders read from the session's environment block, kept across reloads.
       extraFolders: string[]
     }
   }

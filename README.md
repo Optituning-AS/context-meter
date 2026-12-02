@@ -15,7 +15,9 @@ Click the chevron at the right end to open a second line, and again to close it.
 - Folders that are not repositories show by name. Two folders in one repository show once.
 - Dev servers running from those repositories, with their ports. On desktop each port is a link that opens the server in your browser. Servers are found with `lsof` and `ps`, so they show on macOS and most Linux machines.
 
-Extra folders (added with `--add-dir`, or by the app when a session has several folders) are read from the session's environment info, so they appear once the first prompt has been sent. Folders added later with `/add-dir` may not show until a later prompt, or at all. If the session's folder is a plain folder that holds several repositories, it shows as one folder with no branches.
+On desktop, when the repositories and servers do not fit on one line, they wrap onto another line so no name is cut short. The servers move down first, together. The terminal keeps one line and folds what does not fit into `+N`.
+
+Extra folders (added with `--add-dir`, or by the app when a session has several folders, as a saved environment with several repositories does) are read from the environment note Claude Code adds to the conversation, so they appear once the first prompt has been sent. A session that is resumed gets them back from its transcript. Folders added later with `/add-dir` may not show until a later prompt, or at all. If the session's folder is a plain folder that holds several repositories, it shows as one folder with no branches.
 
 The band updates live: after every reply, tool result and prompt, not only at the end of a turn. It reads the same figures as the built-in Context panel.
 

@@ -1,6 +1,6 @@
 {
   "name": "context-meter",
-  "version": "0.8.5",
+  "version": "0.8.7",
   "description": "A band above the prompt with live context window usage, plus the environment, repos and branches the session works in.",
   "types": "./types/index.d.ts",
   "license": "MIT"
