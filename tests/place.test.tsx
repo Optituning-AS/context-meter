@@ -1,6 +1,6 @@
 import { expect, mock, test } from 'claude-code/testing'
 
-import { foldersInPrompt, foldersInRecord, foldersInRow, parseExtraFolders, serverName } from '../hooks/place'
+import { foldersInRecord, serverName } from '../hooks/place'
 
 const BAND = {
   plugin: 'context-meter',
@@ -39,24 +39,8 @@ const CLAUDE = '/Users/me/Library/Application Support/Claude/claude-code/2.1.331
 const PROGRAMS = `  100 next-server (v16.3.2)\n  200 /usr/libexec/rapportd\n  300 ${CLAUDE}\n`
 const COMMANDS = `  100 next-server (v16.3.2)\n  200 /usr/libexec/rapportd\n  300 ${CLAUDE} --output-format stream-json\n`
 
-// The environment block as Claude Code 2.1.332 words it, for a session the app
-// gave two extra folders: one inside hub, and a todoloo worktree.
-const ENV_BLOCK = [
-  '# Environment',
-  'You have been invoked in the following environment: ',
-  ' - Primary working directory: /dev/hub',
-  ' - Is a git repository: true',
-  ' - Additional working directories:',
-  '  - /dev/hub/hub-web',
-  '  - /wt/try-1',
-  ' - Platform: darwin',
-  ' - Shell: zsh',
-].join('\n')
-// The same block for a session with one folder.
-const ENV_BLOCK_ALONE = ENV_BLOCK.replace(' - Additional working directories:\n  - /dev/hub/hub-web\n  - /wt/try-1\n', '')
 // What the engine adds when a `cd` moves the working directory.
 const ENV_UPDATE = '<system-reminder>\n# Environment update\n - Primary working directory: /dev/hub/hub-web (was /dev/hub)\n</system-reminder>'
-const asRow = (text: string): string => `<system-reminder>\n${text}\n</system-reminder>`
 
 // An environment row as the transcript file keeps it: the whole environment, even on an update.
 const ENV_RECORD = JSON.stringify({
@@ -72,22 +56,22 @@ const ENV_RECORD = JSON.stringify({
   rendered: [{ content: ENV_UPDATE }],
 })
 
-const appendEnv = (text: string, uuid: string) =>
-  ({
-    message: { type: 'attachment', name: 'environment', content: [{ type: 'text', text }] },
-    door: 'attachment',
-    origin: { kind: 'engine' },
-    uuid,
-  }) as never
+// `record` is the transcript's last environment row; a function gives it as it is at each read.
+const fakeEngine = (
+  on: Parameters<Parameters<typeof test>[1]>[1],
+  root = '/dev/hub',
+  withServers = false,
+  record: string | null | (() => string | null) = null,
+) => {
+  const recordNow = () => (typeof record === 'function' ? record() : record)
 
-const fakeEngine = (on: Parameters<Parameters<typeof test>[1]>[1], root = '/dev/hub', withServers = false, record: string | null = null) => {
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('ui.status', () => ({ value: undefined }))
   on('command.register', () => ({ value: { command: 'context-meter' } }))
   on('session.id', () => ({ value: 'session-a' }))
   on('session.root', () => ({ value: root }))
   // A session with a transcript on this machine, when the test gives its last environment row.
-  on('session.info', () => ({ value: { transcriptPath: record === null ? '' : '/t/session.jsonl', isHosted: false } }))
+  on('session.info', () => ({ value: { transcriptPath: recordNow() === null && typeof record !== 'function' ? '' : '/t/session.jsonl', isHosted: false } }))
   on('env.get', () => ({ value: undefined }))
   // The band was left open in an earlier session.
   on('store.get', (_, e) => ({ value: e.key === 'isExpanded' ? true : undefined }))
@@ -108,7 +92,9 @@ const fakeEngine = (on: Parameters<Parameters<typeof test>[1]>[1], root = '/dev/
 
     // The mod asks awk for the transcript's last environment row.
     if (e.argv[0] === 'awk') {
-      return record !== null && e.argv[2] === '/t/session.jsonl' ? result(0, record + '\n') : result(2)
+      const now = recordNow()
+
+      return now !== null && e.argv[2] === '/t/session.jsonl' ? result(0, now + '\n') : result(0)
     }
 
     if (repo === undefined) {
@@ -122,34 +108,6 @@ const fakeEngine = (on: Parameters<Parameters<typeof test>[1]>[1], root = '/dev/
     return result(repo.dirty ? 1 : 0)
   })
 }
-
-test('the extra folders are read from the environment block, in any list form', () => {
-  const listed = 'Primary working directory: /dev/hub\nAdditional working directories:\n  - /dev/todoloo\n  - "/Users/me/My Repo"\nPlatform: darwin'
-  const plain = 'Additional working directories:\n/a\n/b\n\nPlatform: darwin'
-  const inline = 'Additional working directories: /a, /b'
-
-  expect(parseExtraFolders(listed)).toEqual(['/dev/todoloo', '/Users/me/My Repo'])
-  expect(parseExtraFolders(plain)).toEqual(['/a', '/b'])
-  expect(parseExtraFolders(inline)).toEqual(['/a', '/b'])
-  expect(parseExtraFolders('Primary working directory: /dev/hub')).toEqual([])
-  expect(parseExtraFolders(ENV_BLOCK)).toEqual(['/dev/hub/hub-web', '/wt/try-1'])
-})
-
-test('only a whole environment block settles the folders, an update leaves them', () => {
-  expect(foldersInRow(asRow(ENV_BLOCK))).toEqual({ kind: 'set', folders: ['/dev/hub/hub-web', '/wt/try-1'] })
-  expect(foldersInRow(ENV_BLOCK)).toEqual({ kind: 'set', folders: ['/dev/hub/hub-web', '/wt/try-1'] })
-  // A session with one folder: the block says so by leaving the list out.
-  expect(foldersInRow(asRow(ENV_BLOCK_ALONE))).toEqual({ kind: 'set', folders: [] })
-  // A `cd` names the working directory only.
-  expect(foldersInRow(ENV_UPDATE)).toEqual({ kind: 'none' })
-  // An update that names the folders is read from the transcript, not from its wording.
-  expect(foldersInRow('# Environment update\n - Additional working directories: /a, /b (was /a)\n')).toEqual({ kind: 'changed' })
-  // A tool result that quotes a block is not the session's own.
-  expect(foldersInRow('cat transcript.jsonl\n' + asRow(ENV_BLOCK))).toEqual({ kind: 'none' })
-
-  expect(foldersInPrompt('You are Claude Code.\n\n' + ENV_BLOCK)).toEqual({ kind: 'set', folders: ['/dev/hub/hub-web', '/wt/try-1'] })
-  expect(foldersInPrompt('Summarize the conversation.')).toEqual({ kind: 'none' })
-})
 
 test('a transcript row gives the folders only when it is an environment row', () => {
   expect(foldersInRecord(ENV_RECORD)).toEqual(['/dev/hub/hub-web', '/wt/try-1'])
@@ -178,45 +136,20 @@ test('the second line shows the environment and each repo with its branch', asyn
   await terminal.unmount()
 })
 
-test('two folders in one repo show once, and a worktree is named after its repo', async ($, on) => {
-  const clock = mock.clock(on)
-  fakeEngine(on)
-  on('session.usage', () => ({ value: usage(100_000) }))
-  // The app added two folders: one inside hub, and a todoloo worktree.
-  // The first prompt carries the environment block; the second (a summary, say) does not.
-  let composes = 0
-  on('prompt.compose', () => {
-    composes += 1
-
-    return {
-      sections:
-        composes === 1
-          ? [{ id: 'env', scope: 'session', text: ENV_BLOCK }]
-          : [{ id: 'intro', scope: 'shared', text: 'Summarize the conversation.' }],
-    }
-  })
-
-  await $.session.start({ cwd: '/dev/hub', surface: 'terminal', isInteractive: true })
-  const compose = { model: 'm', promptModel: 'm', surfaces: ['terminal'], tools: [], outputStyle: null, traits: [] } as const
-  await $.prompt.compose(compose)
-  await clock.advance(1000)
-  // A prompt without the environment block leaves the folders as they were.
-  await $.prompt.compose(compose)
-  await clock.advance(1000)
-
-  const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
-  expect((await ui.find({ type: 'Text', text: /Local/ }))?.text).toBe(
-    '⌂ Local   hub ⎇ feat/dashboard ●   todoloo ⑂ try-1',
-  )
-  await ui.unmount()
+const COMPLETE = { answer: '', durationMs: 1, isAborted: false, turnId: 't', reason: 'answer' } as const
+// The same environment row for a session with one folder.
+const ENV_RECORD_ALONE = JSON.stringify({
+  type: 'attachment',
+  attachment: { type: 'environment', snapshot: { workingDirectory: '/dev/hub', isGitRepo: true, platform: 'darwin' } },
 })
 
-test('the folders the app added show once the environment row lands, and a cd keeps them', async ($, on) => {
+test('the folders the app added show at the first tool call; two in one repo show once, a worktree by its repo', async ($, on) => {
   const clock = mock.clock(on)
-  fakeEngine(on)
+  // The transcript is empty until the first prompt writes the environment row.
+  let record: string | null = null
+  fakeEngine(on, '/dev/hub', false, () => record)
   on('session.usage', () => ({ value: usage(100_000) }))
-  // Any system prompt composed here is a subagent's: a block of its own, with one folder.
-  on('prompt.compose', () => ({ sections: [{ id: 'env', scope: 'session', text: ENV_BLOCK_ALONE }] }))
+  on('tool.call', () => ({ result: {} }))
 
   await $.session.start({ cwd: '/dev/hub', surface: 'terminal', isInteractive: true })
 
@@ -224,31 +157,41 @@ test('the folders the app added show once the environment row lands, and a cd ke
   // Before the first prompt the band knows the session's own folder only.
   expect((await ui.find({ type: 'Text', text: /Local/ }))?.text).toBe('⌂ Local   hub ⎇ feat/dashboard ●')
 
-  // The first prompt: the engine adds the environment block as a row of its own.
-  await $.session.append(appendEnv(asRow(ENV_BLOCK), 'row-env'))
+  // A subagent's tool call does not ask.
+  record = ENV_RECORD
+  await $.tool.call({ tool: 'Read', file_path: '/dev/hub/a', agentId: 'agent-1' } as never)
+  await clock.advance(1000)
+  expect((await ui.find({ type: 'Text', text: /Local/ }))?.text).toBe('⌂ Local   hub ⎇ feat/dashboard ●')
+
+  // The main conversation's first tool call does.
+  await $.tool.call({ tool: 'Read', file_path: '/dev/hub/a' } as never)
+  await clock.advance(1000)
+  expect((await ui.find({ type: 'Text', text: /Local/ }))?.text).toBe('⌂ Local   hub ⎇ feat/dashboard ●   todoloo ⑂ try-1')
+  await ui.unmount()
+})
+
+test('a change to the folders mid-session shows at the end of the turn, not a subagent\'s', async ($, on) => {
+  const clock = mock.clock(on)
+  let record: string | null = ENV_RECORD
+  fakeEngine(on, '/dev/hub', false, () => record)
+  on('session.usage', () => ({ value: usage(100_000) }))
+  on('turn.complete', () => ({ text: '' }))
+
+  await $.session.start({ cwd: '/dev/hub', surface: 'terminal', isInteractive: true })
+
+  const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  expect((await ui.find({ type: 'Text', text: /Local/ }))?.text).toBe('⌂ Local   hub ⎇ feat/dashboard ●   todoloo ⑂ try-1')
+
+  // The folders were removed: a subagent's turn ending leaves the band as it was.
+  record = ENV_RECORD_ALONE
+  await $.turn.complete({ ...COMPLETE, agentId: 'agent-1' })
   await clock.advance(1000)
   expect((await ui.find({ type: 'Text', text: /Local/ }))?.text).toBe('⌂ Local   hub ⎇ feat/dashboard ●   todoloo ⑂ try-1')
 
-  // A `cd` adds an update that names no folders: they stay.
-  await $.session.append(appendEnv(ENV_UPDATE, 'row-cd'))
+  // The main conversation's turn ending reads them again.
+  await $.turn.complete(COMPLETE)
   await clock.advance(1000)
-  expect((await ui.find({ type: 'Text', text: /Local/ }))?.text).toBe('⌂ Local   hub ⎇ feat/dashboard ●   todoloo ⑂ try-1')
-
-  // A system prompt with a block of its own (a subagent's, with one folder) does not clear them.
-  await $.prompt.compose({ model: 'm', promptModel: 'm', surfaces: ['terminal'], tools: [], outputStyle: null, traits: [] })
-  await clock.advance(1000)
-  expect((await ui.find({ type: 'Text', text: /Local/ }))?.text).toBe('⌂ Local   hub ⎇ feat/dashboard ●   todoloo ⑂ try-1')
-
-  // A subagent's block is about its own loop, and a tool result quoting one is not the engine's.
-  await $.session.append({ ...(appendEnv(asRow(ENV_BLOCK_ALONE), 'row-agent') as object), agentId: 'agent-1' } as never)
-  await $.session.append({
-    message: { type: 'user', role: 'user', content: [{ type: 'text', text: asRow(ENV_BLOCK_ALONE) }] },
-    door: 'tool-result',
-    origin: { kind: 'tool', tool: 'Bash' },
-    uuid: 'row-tool',
-  } as never)
-  await clock.advance(1000)
-  expect((await ui.find({ type: 'Text', text: /Local/ }))?.text).toBe('⌂ Local   hub ⎇ feat/dashboard ●   todoloo ⑂ try-1')
+  expect((await ui.find({ type: 'Text', text: /Local/ }))?.text).toBe('⌂ Local   hub ⎇ feat/dashboard ●')
   await ui.unmount()
 })
 
@@ -264,25 +207,21 @@ test('a session that was already open gets its folders back from the transcript'
   await ui.unmount()
 })
 
-test('the meter follows the turn as rows land, not only at its end', async ($, on) => {
+test('the meter follows the turn at each tool call, not only at its end', async ($, on) => {
   const clock = mock.clock(on)
   fakeEngine(on)
   let tokens = 100_000
   on('session.usage', () => ({ value: usage(tokens) }))
+  on('tool.call', () => ({ result: {} }))
 
   await $.session.start({ cwd: '/dev/hub', surface: 'desktop', isInteractive: true })
 
   const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
   expect((await ui.find({ type: 'Text', text: /% used/ }))?.text).toBe('25% used')
 
-  // A tool result lands mid-turn.
+  // A tool runs mid-turn.
   tokens = 200_000
-  await $.session.append({
-    message: { type: 'user', role: 'user', content: [{ type: 'text', text: 'tool output' }] },
-    door: 'tool-result',
-    origin: { kind: 'tool' },
-    uuid: 'row-1',
-  } as never)
+  await $.tool.call({ tool: 'Read', file_path: '/dev/hub/a' } as never)
   await clock.advance(300)
 
   expect((await ui.find({ type: 'Text', text: /% used/ }))?.text).toBe('50% used')

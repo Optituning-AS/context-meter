@@ -3,7 +3,7 @@ import type { EngineInterface, Register, SessionContextUsage, Timer } from 'clau
 
 import type { Chip, Place, Reading, Segment } from '../types'
 import { icon, type IconName } from './icons'
-import { foldersInPrompt, foldersInRow, readPlace, readRecordedFolders } from './place'
+import { readPlace, readRecordedFolders } from './place'
 
 const reading = atom({ plugin: 'context-meter', key: 'reading' } as const, null, {
   shape: 'reading-3',
@@ -309,10 +309,10 @@ const schedulePlace = ($: EngineInterface): void => {
   })
 }
 
-// True once this process learned the session's extra folders, from a row or the transcript.
+// True once this process learned the session's extra folders from the transcript.
 let knowsFolders = false
-// True once the transcript was asked a second time, at the end of the first turn.
-let hasAskedAgain = false
+// True once a tool call asked the transcript; after that, turn ends ask.
+let hasAskedOnTool = false
 
 // Keeps the extra folders; a change reads the repos again.
 const keepFolders = async ($: EngineInterface, found: readonly string[]): Promise<void> => {
@@ -338,12 +338,6 @@ const loadFolders = async ($: EngineInterface): Promise<void> => {
     return
   }
 }
-
-// The text of a row's blocks, joined.
-const textOf = (content: readonly unknown[]): string =>
-  content
-    .map(block => (typeof block === 'object' && block !== null && 'text' in block && typeof block.text === 'string' ? block.text : ''))
-    .join('\n')
 
 const COMMAND = 'context-meter'
 const TOGGLE_KEY = 'toggle:'
@@ -395,7 +389,7 @@ export const register: Register = on => {
     // A session that was resumed, or was open when the mod loaded, has its
     // folders in the transcript already.
     knowsFolders = false
-    hasAskedAgain = false
+    hasAskedOnTool = false
     await loadFolders($)
     await refreshPlace($)
 
@@ -433,47 +427,30 @@ export const register: Register = on => {
     return next(e)
   })
 
-  // Mid-turn: each reply, tool result or prompt the main conversation keeps
-  // moves the meter, so the band follows the turn as it runs.
-  on('session.append', async ($, e, next) => {
-    const kept = await next(e)
+  // `prompt.compose` and `session.append` are not hooked: the built-in security
+  // plugin runs first on both and does not pass them on, so a hook there is
+  // skipped and the engine says so in every session. Tool calls and turn ends
+  // carry the same work.
 
-    // Never fatal: a missed reading is made at the next row or the turn's end.
-    try {
-      if (e.agentId === undefined) {
-        scheduleMeter($)
-      }
-    } catch {
-      return kept
-    }
-
-    // The engine tells the model about the session's folders in a row of its
-    // own, at the first prompt and again when they change.
-    try {
-      if (e.agentId === undefined && e.message.type === 'attachment') {
-        const news = foldersInRow(textOf(e.message.content))
-
-        if (news.kind === 'set') {
-          await keepFolders($, news.folders)
-        } else if (news.kind === 'changed') {
-          // The stored row holds the whole list; a moment lets it reach the file.
-          $.clock.after(PLACE_WAIT_MS, () => {
-            void loadFolders($)
-          })
-        }
-      }
-    } catch {
-      return kept
-    }
-
-    return kept
-  })
-
-  // A tool that may switch a branch or a worktree reads the repos again.
+  // Mid-turn: each tool call of the main conversation moves the meter, so the
+  // band follows the turn as it runs. A tool that may switch a branch or a
+  // worktree reads the repos again.
   on('tool.call', async ($, e, next) => {
     const done = await next(e)
 
+    // Never fatal: a missed reading is made at the next call or the turn's end.
     try {
+      if (e.agentId === undefined) {
+        scheduleMeter($)
+
+        // The transcript has the environment row from the first prompt on, so
+        // the first tool call shows the folders the app added.
+        if (!knowsFolders && !hasAskedOnTool) {
+          hasAskedOnTool = true
+          await loadFolders($)
+        }
+      }
+
       if (PLACE_TOOLS.has(e.tool)) {
         schedulePlace($)
       }
@@ -488,10 +465,9 @@ export const register: Register = on => {
     const done = await next(e)
 
     try {
-      // If no row said what the folders are, the transcript is asked once more
-      // now that the first turn has written to it.
-      if (!knowsFolders && !hasAskedAgain) {
-        hasAskedAgain = true
+      // Each turn of the main conversation reads the folders again, so a
+      // folder the app added or removed mid-session shows.
+      if (e.agentId === undefined) {
         await loadFolders($)
       }
 
@@ -501,31 +477,6 @@ export const register: Register = on => {
     }
 
     return done
-  })
-
-  // A system prompt may carry the environment block too: a compaction's does.
-  // It is not always the main conversation's (a subagent's has its own), so it
-  // only fills in folders nothing else has told us yet, and never clears them.
-  on('prompt.compose', async ($, e, next) => {
-    const composed = await next(e)
-
-    try {
-      if (knowsFolders) {
-        return composed
-      }
-
-      const news = composed.sections.map(section => foldersInPrompt(section.text)).find(found => found.kind === 'set')
-
-      if (news?.kind === 'set' && news.folders.length > 0 && (await read($, extraFolders)).length === 0) {
-        // Not `keepFolders`: a row or the transcript may still say otherwise.
-        await update($, extraFolders, () => [...news.folders])
-        schedulePlace($)
-      }
-    } catch {
-      return composed
-    }
-
-    return composed
   })
 
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {

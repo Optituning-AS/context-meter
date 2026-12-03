@@ -17,9 +17,9 @@ Click the chevron at the right end to open a second line, and again to close it.
 
 On desktop, when the repositories and servers do not fit on one line, they wrap onto another line so no name is cut short. The servers move down first, together. The terminal keeps one line and folds what does not fit into `+N`.
 
-Extra folders (added with `--add-dir`, or by the app when a session has several folders, as a saved environment with several repositories does) are read from the environment note Claude Code adds to the conversation, so they appear once the first prompt has been sent. A session that is resumed gets them back from its transcript. Folders added later with `/add-dir` may not show until a later prompt, or at all. If the session's folder is a plain folder that holds several repositories, it shows as one folder with no branches.
+Extra folders (added with `--add-dir`, or by the app when a session has several folders, as a saved environment with several repositories does) are read from the session's transcript, so they appear at the first tool call or the end of the first turn. A session that is resumed gets them back the same way. Folders added later with `/add-dir` show at the end of the next turn. If the session's folder is a plain folder that holds several repositories, it shows as one folder with no branches.
 
-The band updates live: after every reply, tool result and prompt, not only at the end of a turn. It reads the same figures as the built-in Context panel.
+The band updates live: after every tool call, not only at the end of a turn. It reads the same figures as the built-in Context panel.
 
 ## Install
 

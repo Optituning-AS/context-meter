@@ -2,42 +2,6 @@ import type { EngineInterface } from 'claude-code'
 
 import type { Chip, Place, Server } from '../types'
 
-// The line Claude Code's environment block opens its list of extra folders with.
-const EXTRA_LABEL = 'Additional working directories:'
-// A path at the start of a list item: Unix, home or Windows.
-const PATH_START = /^(\/|~|[A-Za-z]:[\\/])/
-
-// The line only a whole environment block carries; an update to it does not.
-const FULL_ENV = 'You have been invoked in the following environment'
-// How an environment row opens: the whole block, or an update to it.
-const ENV_HEADING = /^\s*(?:<system-reminder>\s*)?# Environment( update)?[ \t]*\n/
-
-// What a piece of text says about the session's extra folders.
-// `set`: a whole environment block, so the folders are exactly these.
-// `changed`: an update that names the folders, in words not worth guessing at.
-// `none`: nothing about them, as an update that only moves the working directory.
-export type FolderNews = { kind: 'set'; folders: string[] } | { kind: 'changed' } | { kind: 'none' }
-
-// Reads a section of the system prompt, which may hold the block anywhere in it.
-export const foldersInPrompt = (text: string): FolderNews =>
-  text.includes(FULL_ENV) ? { kind: 'set', folders: parseExtraFolders(text) } : { kind: 'none' }
-
-// Reads a row the engine adds to the conversation. Only a row that opens with
-// the environment heading counts, so a tool result quoting one is not taken for it.
-export const foldersInRow = (text: string): FolderNews => {
-  const heading = ENV_HEADING.exec(text)
-
-  if (heading === null) {
-    return { kind: 'none' }
-  }
-
-  if (heading[1] === undefined && text.includes(FULL_ENV)) {
-    return { kind: 'set', folders: parseExtraFolders(text) }
-  }
-
-  return text.includes(EXTRA_LABEL) ? { kind: 'changed' } : { kind: 'none' }
-}
-
 // The extra folders in one line of the transcript file, when that line is an
 // environment row. Every such row keeps the whole environment, an update too.
 export const foldersInRecord = (line: string): string[] | null => {
@@ -82,44 +46,6 @@ export async function readRecordedFolders($: EngineInterface): Promise<string[] 
   const last = await run($, ['awk', LAST_ENV_RECORD, path])
 
   return last === null ? null : foldersInRecord(last.trim())
-}
-
-// The extra folders named in an environment block, in order.
-// The list follows the label, one folder per line (maybe bulleted or quoted),
-// or on the label's own line, comma-separated.
-export const parseExtraFolders = (text: string): string[] => {
-  const at = text.indexOf(EXTRA_LABEL)
-
-  if (at < 0) {
-    return []
-  }
-
-  const clean = (item: string): string =>
-    item
-      .trim()
-      .replace(/^[-*•]\s*/, '')
-      .replace(/^["'`]|["'`]$/g, '')
-      .trim()
-
-  const lines = text.slice(at + EXTRA_LABEL.length).split('\n')
-  const sameLine = lines[0]?.trim() ?? ''
-
-  if (sameLine !== '') {
-    return sameLine.split(',').map(clean).filter(item => PATH_START.test(item))
-  }
-
-  const found: string[] = []
-  for (const line of lines.slice(1)) {
-    const item = clean(line)
-
-    if (!PATH_START.test(item)) {
-      break
-    }
-
-    found.push(item)
-  }
-
-  return found
 }
 
 const base = (path: string): string => path.replace(/[\\/]+$/, '').split(/[\\/]/).pop() ?? path
